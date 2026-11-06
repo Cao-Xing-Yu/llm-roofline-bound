@@ -119,7 +119,7 @@ caches only its own requests:
 
 For GLM-5.3 on 8 × H20-3e at 131,072 tokens, attention DP 8 adds 11.8 GB of
 weights per GPU and raises the concurrency bound from 7 to 48 requests. It is
-modelled for MLA/DSA and GQA models (not yet Kimi-K3), and for memory only.
+modelled for MLA/DSA and GQA models (not yet Kimi-K3 / K3.1-Pro), and for memory only.
 
 ## 4. Latency and throughput bounds
 

@@ -185,10 +185,27 @@ def parse_sglang(tokens: Sequence[str], model: ModelArch, hw: HardwareSpec) -> L
 
     kv = flags.get("--kv-cache-dtype") or "auto"
     page = _int(flags, "--page-size")
+    hybrid = any(isinstance(layer.attn, KDA) for layer in model.layers)
+    ssm_bytes = 4
+    if hybrid:
+        # A linear-attention state pool rides along with the KV pool.
+        ssm = {"float32": 4, "bfloat16": 2, "float16": 2}
+        dt = flags.get("--mamba-ssm-dtype") or "float32"
+        if dt not in ssm:
+            raise SpecError(f"--mamba-ssm-dtype {dt!r} is not modelled")
+        ssm_bytes = ssm[dt]
+        cfg.notes.append(f"linear-attention state: recurrent state at {dt}, conv window at "
+                         "bfloat16 (SGLang defaults unless --mamba-ssm-dtype is given)")
     if any(layer.indexer is not None for layer in model.layers):
         pre, dec = flags.get("--dsa-prefill-backend"), flags.get("--dsa-decode-backend")
-        raw = "trtllm" in (pre, dec) or (pre == "tilelang" and dec == "tilelang")
-        cfg.layout = sglang_dsa(kv, scaled=not raw)
+        if hybrid:
+            kv, raw = _kimi_k31_dsa(kv, pre, dec)
+            cfg.notes.append("Kimi-K3.1: SGLang forces an fp8_e4m3 KV cache; DSA backend "
+                             + ("trtllm/prims_ts (raw fp8 rows)" if raw else
+                                "flashmla_kv (scaled fp8_ds_mla rows)"))
+        else:
+            raw = "trtllm" in (pre, dec) or (pre == "tilelang" and dec == "tilelang")
+        cfg.layout = sglang_dsa(kv, scaled=not raw, ssm_bytes=ssm_bytes)
         if page not in (None, 64):
             raise SpecError(f"--page-size {page}: SGLang's DSA pool on CUDA requires "
                             "64-token pages")
@@ -197,19 +214,12 @@ def parse_sglang(tokens: Sequence[str], model: ModelArch, hw: HardwareSpec) -> L
         cfg.layout = sglang_mha(kv)
         cfg.page_size = page or 1
     elif all(isinstance(layer.attn, MLA | KDA) for layer in model.layers):
-        # MLA pool (no DSA) plus a linear-attention state pool for hybrid models.
-        ssm = {"float32": 4, "bfloat16": 2, "float16": 2}
-        dt = flags.get("--mamba-ssm-dtype") or "float32"
-        if dt not in ssm:
-            raise SpecError(f"--mamba-ssm-dtype {dt!r} is not modelled")
-        cfg.layout = sglang_mla(kv, ssm_bytes=ssm[dt])
+        # MLA pool (no DSA), plus the state pool for hybrid models.
+        cfg.layout = sglang_mla(kv, ssm_bytes=ssm_bytes)
         cfg.page_size = page or 1
-        if any(isinstance(layer.attn, KDA) for layer in model.layers):
-            cfg.notes.append(f"linear-attention state: recurrent state at {dt}, conv window at "
-                             "bfloat16 (SGLang defaults unless --mamba-ssm-dtype is given)")
     else:
-        raise SpecError("SGLang launches are modelled for DSA (GLM-5.x), GQA/MHA and "
-                        "MLA/KDA hybrid models so far")
+        raise SpecError("SGLang launches are modelled for DSA (GLM-5.x, Kimi-K3.1), GQA/MHA "
+                        "and MLA/KDA hybrid models so far")
     cfg.chunk = _int(flags, "--chunked-prefill-size")
     if cfg.chunk is not None and cfg.chunk <= 0:
         cfg.chunk = None  # SGLang: -1 disables chunking
@@ -263,3 +273,28 @@ def parse_sglang(tokens: Sequence[str], model: ModelArch, hw: HardwareSpec) -> L
         else:
             cfg.unrecognised.append(name)
     return cfg
+
+
+_KIMI_K31_DSA_BACKENDS = ("flashmla_kv", "trtllm", "prims_ts")
+
+
+def _kimi_k31_dsa(kv: str, pre: str | None, dec: str | None) -> tuple[str, bool]:
+    """Kimi-K3.1 (KDA + DSA hybrid) on CUDA: (KV dtype, raw fp8 rows).
+
+    SGLang's kimi-k3.1-day-0 branch (arg_groups/overrides.py
+    ``_kimi_k31_kv_cache_dtype``, ``_kimi_k31_dsa_backends``) sets ``auto`` to
+    fp8_e4m3 and rejects any other KV dtype; both phases use one backend,
+    flashmla_kv (scaled rows) unless trtllm or prims_ts (raw rows) is named.
+    """
+    if kv not in ("auto", "fp8_e4m3"):
+        raise SpecError(f"--kv-cache-dtype {kv}: Kimi-K3.1 requires fp8_e4m3 in SGLang")
+    for name, b in (("--dsa-prefill-backend", pre), ("--dsa-decode-backend", dec)):
+        if b is not None and b not in _KIMI_K31_DSA_BACKENDS:
+            raise SpecError(f"{name} {b}: Kimi-K3.1 supports "
+                            f"{' / '.join(_KIMI_K31_DSA_BACKENDS)}")
+    chosen = {pre, dec} - {None}
+    if len(chosen) > 1:
+        raise SpecError("Kimi-K3.1 needs the same --dsa-prefill-backend and "
+                        "--dsa-decode-backend (they use different KV layouts)")
+    backend = chosen.pop() if chosen else "flashmla_kv"
+    return "fp8_e4m3", backend != "flashmla_kv"

@@ -95,7 +95,7 @@ OpGraph = [Op, ...]      ← 核心中间表示(IR)，每个算子有 FLOPs、�
 | P4 | roofline HTML 图（`--roofline-out`）；`calibrate` 和 `bounds --estimate`（校准数据只存在用户本地） | ✅ |
 | P5 | 文档（formulas、assumptions、sources）；README；发布前合规扫描 → 仓库改为公开 | ✅ 2026-11-01 公开 |
 | P6 | 第二个组合：Qwen3-32B（GQA 稠密）× H100 SXM，验证扩展性 | ✅ 见下文“P6 结论” |
-| P7 | 第三个组合：Kimi-K3（KDA+MLA 混合、latent MoE、MXFP4、视觉）× B300；Kimi-K3.1 权重发布后跟进 | ✅ 见下文“P7 结论” |
+| P7 | 第三个组合：Kimi-K3（KDA+MLA 混合、latent MoE、MXFP4、视觉）× B300；Kimi-K3.1 权重发布后跟进 | ✅ 见下文“P7 结论”；Kimi-K3.1-Pro 见“P7.1” |
 
 ## 测试
 
@@ -182,4 +182,13 @@ OpGraph = [Op, ...]      ← 核心中间表示(IR)，每个算子有 FLOPs、�
 
 还没有覆盖的部分：
 - DP attention 下的延迟和吞吐界（bounds 遇到会报错）；
-- Kimi-K3（KDA、shared expert 的切分组还要单独核对）。
+- Kimi-K3 / K3.1-Pro（KDA、shared expert 的切分组还要单独核对）。
+
+## P7.1：Kimi-K3.1-Pro
+
+权重于 2026-11-04 发布（`moonshotai/Kimi-K3.1-Pro` @ `d9e99b07`）。和 Kimi-K3 相比，config 只多了 `dsa_config`：24 个 MLA 层每层加一个 DSA indexer（32 头 × 128，top-2048），模型卡称为 Gated DSA。
+
+- **只需新增文件**：模型 TOML、config、LICENSE、测试 fixture。
+- **parser**：`kimi_k3` 支持 `kimi_k31`，读 `dsa_config`；DSA 层必须正好是 MLA 层，`index_topk_freq` 必须为 1，否则报错。
+- **SGLang**（`kimi-k3.1-day-0` 分支）：KV 强制 fp8_e4m3；prefill 和 decode 必须用同一 DSA 后端，`flashmla_kv`（带 scale）为默认，`trtllm` / `prims_ts` 为 raw fp8；DSA 池与 KDA 状态池同时存在。
+- 497,340 个张量第一次运行就和 checkpoint 逐张量一致；KV 18,912 B/token，与 SGLang cookbook 的 "约 18.9 KB" 一致；激活参数 104.8B，与模型卡的约 104B 一致。

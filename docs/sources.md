@@ -86,6 +86,18 @@ The config's quantization `ignore` list does not cover the latent MoE projection
 checkpoint stores them in bf16; quantization is applied to routed experts only, as the
 checkpoint shows.
 
+### Kimi-K3.1-Pro (`kimi-k3.1-pro`)
+
+Shape parsed from [`moonshotai/Kimi-K3.1-Pro`](https://huggingface.co/moonshotai/Kimi-K3.1-Pro)
+`config.json` at revision `d9e99b0792a5e93b78ea9bea62a68167e36ddd9e`, bundled unmodified with
+the Kimi K3.1-Pro License. The generated inventory equals the safetensors headers tensor by
+tensor (497,340 tensors in 96 shards, 1,561,217,377,280 bytes;
+`tests/fixtures/kimi-k3.1-pro.safetensors-summary.json`). The config differs from Kimi-K3's
+only by a `dsa_config` (and a longer quantization `ignore` list that now names the latent MoE
+projections and the router): a DSA indexer (32 heads x 128, top-2048) on each of the 24 MLA
+layers, 120 tensors and 357,052,416 bytes more. The model card calls these layers Gated DSA,
+replacing Kimi-K3's Gated MLA.
+
 ## Engines
 
 ### SGLang
@@ -102,6 +114,7 @@ Launch commands are read with the semantics of SGLang at commit
 | MHA/GQA pool: K and V buffers of `kv heads per rank × head_dim` per token and layer, at the KV dtype | `memory_pool.py` (`MHATokenToKVPool`) |
 | KV heads per rank: `max(1, kv_heads // tp)` | `configs/model_config.py`, `get_num_kv_heads` |
 | MLA pool without DSA: `kv_lora_rank + rope` elements at the KV dtype | `kv_cache_configurator.py`, `calculate_mla_kv_cache_dim` |
+| Kimi-K3.1: KV dtype forced to fp8_e4m3 (anything else rejected); one DSA backend for both phases, `flashmla_kv` (scaled rows) by default, `trtllm` / `prims_ts` (raw rows) | branch [`kimi-k3.1-day-0`](https://github.com/sgl-project/sglang/tree/e23bce6b1187154a13ef95a0ddfd980bbbef8afa) @ `e23bce6b`: `arg_groups/overrides.py` (`_kimi_k31_kv_cache_dtype`, `_kimi_k31_dsa_backends`); cookbook: "MLA plus indexer KV is about 18.9 KB per token" (= 24 x (656 + 132) B) |
 | KDA state per request and layer: `(heads/tp) x head_dim^2` at the SSM dtype (fp32 by default) + conv window `(K-1) x 3 x proj/tp` at bf16 | `configs/mamba_utils.py` (`KimiLinearStateShape`, `mamba2_state_dtype`) |
 | Kimi-K3 vision tower runs data-parallel (plain linears), so it is replicated on every rank; `--language-only` skips it | `models/kimi_k3_vl.py`, `models/kimi_k3.py` |
 | attention DP: attention TP = `tp / attn_dp_size / attn_cp_size`; `--dp-size N --enable-dp-attention` resolves to `attn_dp_size = N`, `dp_size = 1` | `runtime_context.py` (`derive_attn_tp_size`), `arg_groups/parallel_hook.py` (`handle_deprecated_dp_attention`) |

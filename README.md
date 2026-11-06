@@ -11,7 +11,7 @@ hardware spec. Whatever it cannot derive, it asks you for, and labels as yours.
 [中文说明](README.zh-CN.md) · **[Usage](docs/usage.md)** · [Formulas](docs/formulas.md) ·
 [Assumptions](docs/assumptions.md) · [Sources](docs/sources.md)
 
-> **Status: pre-alpha.** Supported today: GLM-5.3, Qwen3-32B and Kimi-K3; NVIDIA H20-3e,
+> **Status: pre-alpha.** Supported today: GLM-5.3, Qwen3-32B, Kimi-K3 and Kimi-K3.1-Pro; NVIDIA H20-3e,
 > H100 SXM and B300; plus SGLang launch commands. The architecture is built to take more models and accelerators.
 
 ## Install
@@ -171,6 +171,7 @@ refuse it until it is modelled for time too.
 | Qwen3-32B (dense GQA, QK-norm) | inventory verified tensor by tensor against the checkpoint |
 | NVIDIA H20 141GB HBM3e | capacity and bandwidth from the maintainer's device; the rest third-party sourced |
 | Kimi-K3 (hybrid KDA + MLA, latent MoE, MXFP4 experts, vision) | inventory verified tensor by tensor (497,220 tensors) against the checkpoint |
+| Kimi-K3.1-Pro (Kimi-K3 with a DSA indexer on every MLA layer) | inventory verified tensor by tensor (497,340 tensors) against the checkpoint |
 | NVIDIA H100 SXM 80GB | every value vendor-published |
 | NVIDIA B300 SXM 288GB (HGX) | every value vendor-published, including the fp4 rate |
 | SGLang | launch commands; DSA, MLA and MHA/GQA KV layouts, and linear-attention state, at a pinned commit |

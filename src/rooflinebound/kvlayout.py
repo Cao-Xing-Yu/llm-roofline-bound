@@ -114,16 +114,19 @@ def sglang_mha(kv_cache_dtype: str) -> KVLayout:
     return KVLayout(f"sglang-mha {d}", w, None, 0, w, w, None, 0, d, d, source=_SGLANG_MHA_SRC)
 
 
-def sglang_dsa(kv_cache_dtype: str, scaled: bool = True) -> KVLayout:
+def sglang_dsa(kv_cache_dtype: str, scaled: bool = True, ssm_bytes: int = 4,
+               conv_bytes: int = 2) -> KVLayout:
     """SGLang's DSA (DeepSeek sparse attention) pool on CUDA.
 
     The indexer key is always fp8 with one fp32 scale per 128 elements. With an
     fp8 KV cache and a scaled-layout backend (FlashMLA, Triton sparse MLA), the
     latent is fp8 with one fp32 scale per 128 elements and the rope key stays
-    bf16. TRT-LLM, and TileLang on both sides, store raw fp8 rows instead.
+    bf16. TRT-LLM, and TileLang on both sides (Prims-TS too, for Kimi-K3.1),
+    store raw fp8 rows instead. For hybrid models (Kimi-K3.1), the linear-attention state widths
+    ride along.
     """
     index = dict(index_bytes=1, index_scale_block=128, index_scale_bytes=4,
-                 index_compute_dtype="fp8")
+                 index_compute_dtype="fp8", ssm_bytes=ssm_bytes, conv_bytes=conv_bytes)
     if kv_cache_dtype in ("bf16", "auto"):
         return KVLayout("sglang-dsa bf16", 2, None, 0, 2, compute_dtype="bf16",
                         source=_SGLANG_SRC, **index)

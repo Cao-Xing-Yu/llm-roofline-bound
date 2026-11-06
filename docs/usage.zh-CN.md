@@ -92,7 +92,7 @@ Under your assumptions
 - MLA 的 KV 本来就在每张卡上完整存一份，所以每卡每 token 的 KV 不变，但每副本能容纳的 token 数和并发数是单组的 `N` 倍；
 - GQA 的 KV 只在组内按 KV head 切分，每卡每 token 的 KV 会变大。
 
-以 GLM-5.3、8 × H20-3e、131,072 token 为例：attention DP 8 让每卡权重多出 11.8 GB，并发上界从 7 提高到 48。目前支持 MLA/DSA 和 GQA 模型（Kimi-K3 暂不支持），且只计算显存。
+以 GLM-5.3、8 × H20-3e、131,072 token 为例：attention DP 8 让每卡权重多出 11.8 GB，并发上界从 7 提高到 48。目前支持 MLA/DSA 和 GQA 模型（Kimi-K3 / K3.1-Pro 暂不支持），且只计算显存。
 
 ## 4. 延迟和吞吐的下界
 
