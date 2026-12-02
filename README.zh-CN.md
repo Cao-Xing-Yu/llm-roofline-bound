@@ -65,7 +65,7 @@ rooflinebound bounds --model glm-5.3 --hw h20-3e --prompt 8192 --output 1024 \
 - **持续容量、SLA、集群规模和成本**：每个请求对每种资源都有最小工作量，所以 QPS 不可能超过"资源速率 ÷ 每请求工作量"。示例结果：每副本 ≤ 2.18 req/s；达到 10 QPS 至少需要 40 张卡。
 - **Roofline 图**：`--roofline-out chart.html` 生成单个文件，不需要联网，支持暗色模式，每张图下方附完整的数据表。
 - **基于校准的估算**：`rooflinebound calibrate ... --save` 用一次实测算出效率，只保存在你本机；之后 `bounds --estimate` 会给出标为 ESTIMATE 的估算值。如果实测值比下界还快，会直接拒绝，因为这说明规格或输入和实际部署对不上。
-- **压测结果对照**：`rooflinebound ingest ... results/ -- sglang serve ...` 读取 `vllm bench serve --save-result` 的结果，把每个压测点的吞吐、TTFT、TPOT 和各自的界对照，给出效率，并指出在该负载下受限于算力、HBM、互联还是客户端并发。
+- **压测结果对照**：`rooflinebound ingest ... results/ -- sglang serve ...` 读取 `vllm bench serve --save-result` 的结果，把每个压测点的吞吐、TTFT、TPOT 和各自的界对照，给出效率，并指出在该负载下受限于算力、HBM、互联还是客户端并发；压测时用 `rooflinebound scrape` 采样 SGLang 的 `/metrics`，`ingest --metrics` 还会给出服务端实测的平均 decode batch、排队、KV 占用、prefix 命中、撤回和 CUDA graph 未命中。
 - **计算精度**：默认每个算子按它的存储精度计算；`--strict` 让所有算子都按硬件最快的精度计算，这样不管引擎实际用什么精度，界都成立。
 - **中文报告**：加 `--lang zh`。JSON 输出始终是英文，字段名保持稳定。
 

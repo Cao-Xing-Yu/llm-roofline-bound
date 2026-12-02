@@ -251,6 +251,25 @@ rooflinebound ingest --model glm-5.3 --hw h20-3e results/ --save-calibration -- 
 
 带 `--save-detailed` 的并发 1 压测点，会各保存一个 prefill（TTFT）和 decode（TPOT，batch 1）效率，效果与 `calibrate --save` 相同，之后 `bounds --estimate` 会用到。
 
+**第四步（可选）：加上服务端实测（SGLang v0.5.23）。**
+
+压测期间在压测机上采样服务端的 `/metrics`，再交给 `ingest`：
+
+```bash
+rooflinebound scrape http://<server>:30000 --out metrics.jsonl &   # 压完后 Ctrl-C 或 kill
+vllm bench serve ... --save-result --save-detailed --result-dir results/
+rooflinebound ingest --model glm-5.3 --hw h20-3e --metrics metrics.jsonl results/ -- $L
+```
+
+每次压测按结果里的 `benchmark_start_time_unix` 和 `benchmark_end_time_unix` 对齐采样：累计值取窗口首尾之差，瞬时值在窗口内统计。每个压测点会多出一段"服务端"：
+
+- 平均 decode batch（decode token 数 ÷ decode 步数）和平均 decode 上下文，以及一行 **TPOT（对照实测 batch）**：TPOT 与该 batch 下单步 decode 的界对照。压测中 batch 会变化，所以这个界标为 ASSUMED，只作参考，不是严格的界；
+- 运行中请求数（平均、峰值）、排队峰值、KV 占用峰值；
+- 平均排队时间，以及它占服务端 TTFT 的比例；
+- 调度循环按阶段的时间占比（CPU 墙钟时间；开了 overlap 调度时 `run_batch` 不等于 GPU 前向时间）。
+
+提示里还会标出：没有走 CUDA graph 的 decode 步、来自 prefix 缓存的 prompt token、被撤回的请求，以及压测期间服务端上的其他流量（服务端完成的请求数多于压测发出的）。压测时服务应当只有这一个负载。较老的 SGLang 缺少部分指标，缺什么会列出来。
+
 暂不支持：带 MTP 或其他投机解码的服务、attention DP，遇到时会直接报错。其他压测工具的结果，只要写成同样的格式也能读入。
 
 ## 9. 怎么读结果

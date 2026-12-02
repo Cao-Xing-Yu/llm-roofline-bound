@@ -96,7 +96,7 @@ OpGraph = [Op, ...]      ← 核心中间表示(IR)，每个算子有 FLOPs、�
 | P5 | 文档（formulas、assumptions、sources）；README；发布前合规扫描 → 仓库改为公开 | ✅ 2026-11-01 公开 |
 | P6 | 第二个组合：Qwen3-32B（GQA 稠密）× H100 SXM，验证扩展性 | ✅ 见下文“P6 结论” |
 | P7 | 第三个组合：Kimi-K3（KDA+MLA 混合、latent MoE、MXFP4、视觉）× B300；Kimi-K3.1 权重发布后跟进 | ✅ 见下文“P7 结论”；Kimi-K3.1-Pro 见“P7.1” |
-| P9 | 理论 → 压测 → 瓶颈分析 → 调优建议的闭环。A：`ingest` 读压测结果，与界对照；B：瓶颈归因；C：压测编排；D：调优建议 | A ✅ 见下文“P9” |
+| P9 | 理论 → 压测 → 瓶颈分析 → 调优建议的闭环。A：`ingest` 读压测结果，与界对照；B：瓶颈归因；C：压测编排；D：调优建议 | A ✅、B 第一版 ✅ 见下文“P9” |
 
 ## 测试
 
@@ -203,7 +203,7 @@ OpGraph = [Op, ...]      ← 核心中间表示(IR)，每个算子有 FLOPs、�
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | A | `ingest`：读 `vllm bench serve --save-result` 结果（JSON / JSONL / 目录），逐压测点给出吞吐、TTFT、TPOT 的界和效率，以及受限资源；并发 1 的点可存为校准 | ✅ |
-| B | 瓶颈归因：结合服务端 `/metrics`（运行中请求数、排队、KV 占用、抢占），按算子类别解释与界的差距；实测事实和模型推断分开标注 | |
+| B | 瓶颈归因：`scrape` 采样 SGLang `/metrics`，`ingest --metrics` 按压测窗口给出实测 batch、排队、KV、缓存命中、撤回、CUDA graph、调度循环；TPOT 对照实测 batch 下的界 | 第一版 ✅（仅 SGLang v0.5.23） |
 | C | 压测编排：场景矩阵、自适应并发；用 `memory` 的 KV 上限跳过不可行的并发点；底层调用外部压测工具 | |
 | D | 调优建议：表达为启动参数改动，附改动后的界，再回到 C 验证 | |
 
@@ -223,3 +223,16 @@ OpGraph = [Op, ...]      ← 核心中间表示(IR)，每个算子有 FLOPs、�
 - **不含 TPOT 的 batch-C 对照**：实际 decode batch 未知（可能有请求在 prefill 或排队），按 C 算不是下界。需要服务端的运行中请求数，放到 B 阶段。
 
 只用公开的结果格式（vLLM 写出的字段名），测试用合成数据。
+
+### B：服务端指标（第一版）
+
+只针对 SGLang v0.5.23 的指标（`python/sglang/srt/observability/metrics_collector.py`），老版本暂不考虑：缺的指标会列出，不做猜测。
+
+- `rooflinebound scrape URL --out FILE`：只用标准库轮询 `/metrics`，每次采样写一行 JSON；只保留用到的指标族，按 rank 的指标只取 rank 0（各 rank 相同）。
+- `ingest --metrics FILE`：用结果里的 `benchmark_start_time_unix` / `benchmark_end_time_unix` 切窗口。累计值取窗口前最后一个采样与窗口后第一个采样之差，瞬时值在窗口内统计。
+- 平均 decode batch = (`generation_tokens_total` 增量 − `num_requests_total` 增量) ÷ decode 步数（`cuda_graph_passes_total` 的 `decode_cuda_graph` + `decode_none`）。不用 `realtime_tokens`：它按日志周期更新，有滞后。
+- TPOT 对照实测平均 batch 下单步 decode 的界，标为 ASSUMED：batch 在变化，按平均值算出的不是严格下界。
+- `scheduler_stage_seconds_total` 只作为调度循环 CPU 时间的占比报告：开了 overlap 调度时 `run_batch` 不等于 GPU 前向时间，不据此推断。
+- 提示：没走 CUDA graph 的 decode 步（→ `--cuda-graph-max-bs`，留给 D）、prefix 缓存命中、撤回请求、压测期间的其他流量（服务端完成的请求数多于压测）。
+
+还没做：按算子类别解释与界的差距（需要 profiler）；vLLM 的指标；多副本 / DP attention。

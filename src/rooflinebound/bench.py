@@ -57,6 +57,8 @@ class Run:
     output_tokens: int
     requests: tuple[Request, ...] | None  # None unless the run saved per-request detail
     stats_ms: dict[str, float]  # e.g. "median_ttft_ms" -> value, as the tool reported
+    start_unix: float | None = None  # the benchmark's window, client clock
+    end_unix: float | None = None
 
     @property
     def per_request(self) -> bool:
@@ -142,7 +144,15 @@ def _run(d: dict, where: str) -> Run:
         request_rate=_rate(d.get("request_rate")),
         input_tokens=int(_number(d, "total_input_tokens", where)),
         output_tokens=int(_number(d, "total_output_tokens", where)),
-        requests=reqs, stats_ms=stats)
+        requests=reqs, stats_ms=stats,
+        start_unix=_float_or_none(d.get("benchmark_start_time_unix")),
+        end_unix=_float_or_none(d.get("benchmark_end_time_unix")))
+
+
+def _float_or_none(v) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return float(v)
 
 
 def _read(path: Path, name: str) -> list[Run]:

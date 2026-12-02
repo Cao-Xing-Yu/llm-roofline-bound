@@ -328,6 +328,36 @@ Points at concurrency 1 saved with `--save-detailed` store a prefill (TTFT)
 and a decode (TPOT, batch 1) efficiency, exactly as `calibrate --save` would;
 `bounds --estimate` then uses them.
 
+**4. Optionally, add what the server measured (SGLang v0.5.23).**
+
+Sample the server's `/metrics` on the benchmark host while the benchmark runs,
+then pass the samples to `ingest`:
+
+```bash
+rooflinebound scrape http://<server>:30000 --out metrics.jsonl &   # Ctrl-C or kill when done
+vllm bench serve ... --save-result --save-detailed --result-dir results/
+rooflinebound ingest --model glm-5.3 --hw h20-3e --metrics metrics.jsonl results/ -- $L
+```
+
+Each run is matched to the samples by its `benchmark_start_time_unix` and
+`benchmark_end_time_unix`. Counters are differenced over the run's window and
+gauges summarised inside it, and each point gains a `server` block:
+
+- the mean decode batch (decode tokens over decode steps) and mean decode
+  context, and a **TPOT vs measured batch** row: TPOT against one decode step
+  at that batch. The batch varies during the run, so this bound is labelled
+  ASSUMED: a reference, not a strict bound;
+- running requests (mean, peak), peak queue, peak KV usage;
+- mean queue time and its share of server-side TTFT;
+- the scheduler loop's time by stage (CPU wall time; with overlap scheduling
+  `run_batch` is not GPU forward time).
+
+Findings then also flag decode steps that ran without a CUDA graph, prompt
+tokens served from the prefix cache, retracted requests, and other traffic
+on the server during the run (the server finished more requests than the
+benchmark sent). Run the benchmark against a server nothing else is using.
+Older SGLang releases lack some of these metrics; what is missing is listed.
+
 Not yet supported: servers with MTP or other speculative decoding, and
 attention DP; both are refused. Other load generators can be read once their
 output is written in the same format.

@@ -145,6 +145,23 @@ _ZH_EXACT = {
     "the client's concurrency": "客户端并发数",
     "prompt and output lengths are the client's token counts": "输入和输出长度是客户端统计的 token 数",
     "measured times include the client, network and HTTP overhead": "实测时间包含客户端、网络和 HTTP 开销",
+    # ingest: server metrics
+    "server (SGLang /metrics, measured):": "服务端（SGLang /metrics 实测）：",
+    "TPOT vs measured batch": "TPOT（对照实测 batch）",
+    "TPOT vs batch": "TPOT（实测 batch）", "decode batch": "decode batch",
+    "the batch varies, so a reference rather than a strict bound": "batch 会变化，因此只作参考，不是严格的界",
+    "server metrics are SGLang's, measured over each run's window (client clock: run the scraper on the benchmark host)":
+        "服务端指标来自 SGLang，按每次压测的时间窗口统计（以客户端时钟为准：scrape 要在压测机上运行）",
+    "with mixed prefill-decode steps (--enable-mixed-chunk) the mean decode batch is overstated":
+        "开启 prefill 与 decode 混合批（--enable-mixed-chunk）时，平均 decode batch 会偏大",
+    "the metrics samples do not cover this run's window: server metrics not used for this run":
+        "指标采样没有覆盖这次压测的时间窗口：本次压测不使用服务端指标",
+    "the result has no benchmark_start_time_unix / benchmark_end_time_unix: server metrics not used for this run":
+        "结果中没有 benchmark_start_time_unix / benchmark_end_time_unix：本次压测不使用服务端指标",
+    "no gauge samples inside the run: scrape more often": "压测期间没有瞬时值采样：请提高 scrape 频率",
+    "requests": "请求数", "generation tokens": "生成 token 数", "CUDA graph passes": "CUDA graph 前向次数",
+    "prompt tokens": "prompt token 数", "cached prompt tokens": "缓存命中的 prompt token 数",
+    "retracted requests": "被撤回的请求数", "queue time": "排队时间", "scheduler stages": "调度器分阶段耗时",
 }
 
 _N = r"[\d,.]+(?:e[+-]?\d+)?"
@@ -265,6 +282,27 @@ _ZH_PATTERNS: list[tuple[str, str]] = [
      "{m} 个请求中有 {n} 个的 TTFT 低于自身的界：可能是 prefix 缓存命中，或者规格、布局、启动命令与服务端不符"),
     (r"(?P<n>\d+) of (?P<m>\d+) requests had a TPOT below their own bound: speculative decoding, or a spec, layout or launch command that does not describe the server",
      "{m} 个请求中有 {n} 个的 TPOT 低于自身的界：可能是投机解码，或者规格、布局、启动命令与服务端不符"),
+    # ingest: server metrics
+    (rf"mean decode batch (?P<b>{_N}) over (?P<n>[\d,]+) decode steps", "平均 decode batch {b}，共 {n} 步 decode"),
+    (r"mean decode context (?P<c>[\d,]+) tokens", "平均 decode 上下文 {c} token"),
+    (rf"running requests mean (?P<m>{_N}), peak (?P<p>\d+)", "运行中请求平均 {m}，峰值 {p}"),
+    (r"peak queue (?P<q>\d+)", "排队峰值 {q}"),
+    (r"peak KV usage (?P<u>[\d.]+%)", "KV 占用峰值 {u}"),
+    (rf"mean queue time (?P<t>{_N}) ms", "平均排队 {t} ms"),
+    (r"queueing is (?P<p>[\d.]+%) of server-side TTFT", "排队占服务端 TTFT 的 {p}"),
+    (r"scheduler loop time: (?P<x>.+)", "调度循环时间：{x}"),
+    (r"the server finished (?P<a>\d+) requests during the run, the benchmark (?P<b>\d+): other traffic shared the server, so its metrics are not this run's alone",
+     "压测期间服务端完成了 {a} 个请求，压测本身只有 {b} 个：有其他流量共用服务，服务端指标不只反映本次压测"),
+    (r"(?P<a>\d+) of (?P<b>\d+) decode steps ran without a CUDA graph: the batch exceeded the captured sizes \(--cuda-graph-max-bs\)",
+     "{b} 步 decode 中有 {a} 步没有走 CUDA graph：batch 超出了已捕获的大小（--cuda-graph-max-bs）"),
+    (r"(?P<p>[\d.]+%) of prompt tokens came from the prefix cache: the bounds assume none did",
+     "{p} 的 prompt token 来自 prefix 缓存：界按全部未命中计算"),
+    (r"(?P<n>\d+) requests were retracted: KV memory ran out while decoding",
+     "{n} 个请求被撤回（retract）：decode 时 KV 显存不足"),
+    (r"not in the metrics \(SGLang v0\.5\.23 expected\): (?P<x>.+)", "指标中缺少（需要 SGLang v0.5.23）：{x}"),
+    (r"(?P<t_n>.+) went backwards: the server restarted during the run", "{t_n} 出现回退：压测期间服务端重启过"),
+    (r"bound for one decode step at the server's mean batch (?P<b>\d+), context (?P<c>[\d,]+)",
+     "服务端平均 batch {b}、上下文 {c} 时单步 decode 的界"),
     # a label followed by a formatted quantity, e.g. inside the --strict note
     (r"(?P<t_label>.+?) (?P<q>(?:≈ )?[≥≤] \S+(?: \S+)? \[[A-Z]+[^\]]*\])", "{t_label} {q}"),
 ]

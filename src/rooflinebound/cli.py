@@ -16,6 +16,7 @@ from .engines import LaunchConfig, parse_sglang
 from .i18n import LANGS, t
 from .ingest import IngestReport, ingest_report
 from .memory import Deployment, MemoryReport, memory_report
+from .metrics import load_samples, scrape
 from .parallel import Parallel
 from .quantity import Quantity, Trust
 from .roofline import roofline_html
@@ -330,20 +331,31 @@ def _render_ingest(r: IngestReport, lang: str) -> None:
         for row in p.rows:
             meas = f"{t('measured', lang)} {_measured(row.measured, str(row.bound.unit))}"
             eff = f"{t('efficiency', lang)} {_eff(row.efficiency)}"
-            print(f"    {_pad(t(row.label, lang), 18)} {_pad(meas, 26)} "
+            print(f"    {_pad(t(row.label, lang), 23)} {_pad(meas, 26)} "
                   f"{_pad(_show(row.bound), 30)} {eff}")
             if row.note:
                 print(f"      -- {t(row.note, lang)}")
+        if p.server_lines:
+            print("    " + t("server (SGLang /metrics, measured):", lang))
+            for line in p.server_lines:
+                print(f"      {t(line, lang)}")
         for f in p.findings:
             print(f"    ! {t(f, lang)}")
 
     print("\n" + t("Summary  (efficiency per point)", lang))
+    server = any(p.server is not None for p in r.points)
     head = ["#", "concurrency", "prompt/output", "requests/s", "TTFT", "TPOT", "limited by"]
+    if server:
+        head[6:6] = ["TPOT vs batch", "decode batch"]
     rows = []
     for n, p in enumerate(r.points, 1):
         effs = {row.key: _eff(row.efficiency) for row in p.rows}
-        rows.append([str(n), str(p.run.max_concurrency or "-"), f"{p.prompt}/{p.output}",
-                     effs["qps"], effs["ttft"], effs.get("tpot", "-"), t(p.limiter, lang)])
+        row = [str(n), str(p.run.max_concurrency or "-"), f"{p.prompt}/{p.output}",
+               effs["qps"], effs["ttft"], effs.get("tpot", "-"), t(p.limiter, lang)]
+        if server:
+            mb = p.server.mean_decode_batch if p.server else None
+            row[6:6] = [effs.get("tpot_batch", "-"), "-" if mb is None else f"{mb:.1f}"]
+        rows.append(row)
     head = [t(h, lang) for h in head]
     widths = [max(_width(x) for x in col) for col in zip(head, *rows, strict=True)]
     for line in [head, *rows]:
@@ -389,7 +401,9 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     hw = load_hardware(args.hw)
     dep, extra, launch = _resolve(args, model, hw)
     runs = load_runs(args.results)
-    r = ingest_report(runs, model, hw, dep, chunk=extra["chunk"], reserve=extra["reserve"])
+    samples = load_samples(args.metrics) if args.metrics else None
+    r = ingest_report(runs, model, hw, dep, chunk=extra["chunk"], reserve=extra["reserve"],
+                      samples=samples)
     _launch_notes(r, launch)
     if args.json:
         json.dump(r.to_dict(), sys.stdout, ensure_ascii=False, indent=2)
@@ -399,6 +413,18 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     if args.save_calibration:
         _save_ingest_calibrations(r, model, hw, dep, extra["chunk"])
     return 0
+
+
+def _cmd_scrape(args: argparse.Namespace) -> int:
+    from pathlib import Path
+    url = args.url.rstrip("/")
+    if not url.endswith("/metrics"):
+        url += "/metrics"
+    print(f"scraping {url} every {args.interval:g} s into {args.out}; Ctrl-C to stop",
+          file=sys.stderr)
+    n = scrape(url, Path(args.out), args.interval, args.duration)
+    print(f"{n} samples written to {args.out}", file=sys.stderr)
+    return 0 if n else 1
 
 
 def _deployment_args(p: argparse.ArgumentParser) -> None:
@@ -495,7 +521,19 @@ def build_parser() -> argparse.ArgumentParser:
     ing.add_argument("--save-calibration", action="store_true",
                      help="store the efficiencies of concurrency-1 points locally, for "
                           "bounds --estimate")
+    ing.add_argument("--metrics", metavar="FILE",
+                     help="SGLang /metrics samples written by rooflinebound scrape during the "
+                          "benchmark: adds what the server measured")
     ing.set_defaults(func=_cmd_ingest)
+
+    sc = sub.add_parser("scrape", help="sample an SGLang server's /metrics during a benchmark, "
+                        "for ingest --metrics")
+    sc.add_argument("url", help="server base URL or its /metrics URL, e.g. http://host:30000")
+    sc.add_argument("--out", required=True, help="JSON Lines file to append samples to")
+    sc.add_argument("--interval", type=float, default=1.0, help="seconds between samples")
+    sc.add_argument("--duration", type=float, help="stop after this many seconds "
+                    "(default: until Ctrl-C)")
+    sc.set_defaults(func=_cmd_scrape)
     return p
 
 

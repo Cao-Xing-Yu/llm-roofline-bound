@@ -32,6 +32,7 @@ from .bench import Run
 from .bounds import PassBound, _decode_passes, pass_bound
 from .capacity import RequestWork, request_work
 from .memory import Deployment, Item, memory_report
+from .metrics import Sample, ServerStats, server_stats
 from .ops.graph import GraphBuilder, Pass
 from .quantity import Quantity, qmax, qsum
 from .spec.errors import SpecError
@@ -83,6 +84,8 @@ class PointReport:
     limits: list[Item]  # lower bounds on the run's duration
     limiter: str
     findings: list[str] = field(default_factory=list)
+    server: ServerStats | None = None
+    server_lines: list[str] = field(default_factory=list)
 
     def get(self, key: str) -> Row:
         return next(r for r in self.rows if r.key == key)
@@ -98,6 +101,7 @@ class PointReport:
             "rows": {row.key: row.to_dict() for row in self.rows},
             "duration_bounds": {it.key: it.to_dict() for it in self.limits},
             "findings": self.findings,
+            "server": None if self.server is None else self.server.to_dict(),
         }
 
 
@@ -130,6 +134,9 @@ class _Bounds:
                       for s in range(0, prompt, c)]
             self._pre[prompt] = pass_bound(self.b, self.hw, passes)
         return self._pre[prompt].time
+
+    def decode_at(self, batch: int, context: int) -> Quantity:
+        return pass_bound(self.b, self.hw, _decode_passes(batch, context, 0)).time
 
     def decode(self, context: int) -> Quantity:
         """One decode step at batch 1: no step that emits this sequence's token is faster."""
@@ -174,7 +181,8 @@ def _s(q: Quantity) -> str:
 
 
 def analyze(run: Run, model: ModelArch, hw: HardwareSpec, dep: Deployment, bounds: _Bounds,
-            reserve: Quantity | None = None) -> PointReport:
+            reserve: Quantity | None = None, samples: list[Sample] | None = None
+            ) -> PointReport:
     lengths = run.lengths()
     prompt, output = run.median_lengths()
     mean_only = None if run.per_request else Quantity.assumed(
@@ -256,7 +264,82 @@ def analyze(run: Run, model: ModelArch, hw: HardwareSpec, dep: Deployment, bound
             f.append(f"{fast_tpot} of {n} requests had a TPOT below their own bound: "
                      "speculative decoding, or a spec, layout or launch command that does not "
                      "describe the server")
+    if samples is not None:
+        _server(pr, bounds, samples)
     return pr
+
+
+def _pct(x: float) -> str:
+    return f"{100 * x:.1f}%" if x < 0.1 else f"{100 * x:.0f}%"
+
+
+def _server(pr: PointReport, bounds: _Bounds, samples: list[Sample]) -> None:
+    """Attach what the server measured over the run, and what follows from it."""
+    run, f = pr.run, pr.findings
+    if run.start_unix is None or run.end_unix is None:
+        f.append("the result has no benchmark_start_time_unix / benchmark_end_time_unix: "
+                 "server metrics not used for this run")
+        return
+    st = server_stats(samples, run.start_unix, run.end_unix)
+    if st is None:
+        f.append("the metrics samples do not cover this run's window: server metrics not "
+                 "used for this run")
+        return
+    pr.server = st
+    lines = pr.server_lines
+    if st.mean_decode_batch is not None:
+        line = (f"mean decode batch {st.mean_decode_batch:.1f} over "
+                f"{int(st.decode_passes):,} decode steps")
+        if st.mean_decode_context is not None:
+            line += f"; mean decode context {st.mean_decode_context:,.0f} tokens"
+        lines.append(line)
+    gauges = []
+    if st.mean_running is not None:
+        gauges.append(f"running requests mean {st.mean_running:.1f}, peak "
+                      f"{st.peak_running:.0f}")
+    if st.peak_queue is not None:
+        gauges.append(f"peak queue {st.peak_queue:.0f}")
+    if st.peak_kv_usage is not None:
+        gauges.append(f"peak KV usage {_pct(st.peak_kv_usage)}")
+    if gauges:
+        lines.append("; ".join(gauges))
+    if st.mean_queue_s is not None:
+        line = f"mean queue time {st.mean_queue_s * 1e3:.3g} ms"
+        if st.queue_share_of_ttft is not None:
+            line += f"; queueing is {_pct(st.queue_share_of_ttft)} of server-side TTFT"
+        lines.append(line)
+    if st.scheduler_shares:
+        top = list(st.scheduler_shares.items())[:4]
+        lines.append("scheduler loop time: " + ", ".join(f"{k} {_pct(v)}" for k, v in top))
+
+    if st.requests is not None and st.requests > run.completed + run.failed:
+        f.append(f"the server finished {st.requests:.0f} requests during the run, the "
+                 f"benchmark {run.completed + run.failed}: other traffic shared the server, so "
+                 "its metrics are not this run's alone")
+    if st.decode_passes_no_graph:
+        f.append(f"{st.decode_passes_no_graph:.0f} of {st.decode_passes:.0f} decode steps ran "
+                 "without a CUDA graph: the batch exceeded the captured sizes "
+                 "(--cuda-graph-max-bs)")
+    if st.cached_tokens and st.prompt_tokens:
+        f.append(f"{_pct(st.cached_tokens / st.prompt_tokens)} of prompt tokens came from the "
+                 "prefix cache: the bounds assume none did")
+    if st.retracted:
+        f.append(f"{st.retracted:.0f} requests were retracted: KV memory ran out while "
+                 "decoding")
+    f.extend(st.problems)
+    if st.missing:
+        f.append("not in the metrics (SGLang v0.5.23 expected): " + ", ".join(st.missing))
+
+    tpot = run.stat("median_tpot_ms")
+    if st.mean_decode_batch is not None and st.mean_decode_batch >= 0.5 and pr.output > 1:
+        b = max(round(st.mean_decode_batch), 1)
+        ctx = round(st.mean_decode_context) if st.mean_decode_context else pr.prompt
+        measured = Quantity.assumed(b, "seq", "metrics:mean decode batch")
+        bound = bounds.decode_at(b, ctx).to("ms", 1e3).relying_on(measured)
+        pr.rows.append(Row(
+            "tpot_batch", "TPOT vs measured batch", tpot, "median_tpot_ms", bound,
+            f"bound for one decode step at the server's mean batch {b}, context {ctx:,}; "
+            "the batch varies, so a reference rather than a strict bound"))
 
 
 def _order(p: PointReport):
@@ -267,7 +350,8 @@ def _order(p: PointReport):
 
 
 def ingest_report(runs: list[Run], model: ModelArch, hw: HardwareSpec, dep: Deployment, *,
-                  chunk: int | None = None, reserve: Quantity | None = None) -> IngestReport:
+                  chunk: int | None = None, reserve: Quantity | None = None,
+                  samples: list[Sample] | None = None) -> IngestReport:
     if dep.mtp:
         raise SpecError("benchmarks of a server with MTP are not modelled yet: the bounds "
                         "assume one token per decode step")
@@ -276,7 +360,8 @@ def ingest_report(runs: list[Run], model: ModelArch, hw: HardwareSpec, dep: Depl
     dep.validate(model)
     builder = GraphBuilder(model, dep.parallel, layout=dep.layout)
     bounds = _Bounds(builder, hw, chunk)
-    points = sorted((analyze(r, model, hw, dep, bounds, reserve) for r in runs), key=_order)
+    points = sorted((analyze(r, model, hw, dep, bounds, reserve, samples) for r in runs),
+                    key=_order)
     par = dep.parallel
     rep = IngestReport(model.name, hw.name, {
         "tp": par.tp, "ep": par.ep, "kv_layout": dep.layout.name,
@@ -291,4 +376,8 @@ def ingest_report(runs: list[Run], model: ModelArch, hw: HardwareSpec, dep: Depl
                      "each operator computes in its storage dtype (docs/assumptions.md)")
     rep.notes.append("prompt and output lengths are the client's token counts; measured times "
                      "include the client, network and HTTP overhead")
+    if samples is not None:
+        rep.notes.append("server metrics are SGLang's, measured over each run's window (client "
+                         "clock: run the scraper on the benchmark host); with mixed prefill-decode "
+                         "steps (--enable-mixed-chunk) the mean decode batch is overstated")
     return rep

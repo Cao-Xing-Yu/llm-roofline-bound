@@ -166,6 +166,20 @@ loose) is called out.
   measurement faster than its bound is reported, not used. Runs with MTP and
   attention DP are refused.
 
+## Server metrics (`ingest --metrics`)
+
+- Server metrics are measurements, not bounds. Counters are differenced between
+  the last sample at or before a run's start and the first at or after its end,
+  so a coarse sampling interval widens the window slightly; gauges are averaged
+  over the samples inside it.
+- Windows come from the benchmark client's clock: run the scraper on the same
+  host, or clock skew misaligns them.
+- Mean decode batch = (generation tokens − requests) / decode steps: each
+  request's first token comes from prefill. Mixed prefill-decode steps
+  (`--enable-mixed-chunk`) overstate it.
+- The TPOT bound at the mean batch is not a strict bound on a run whose batch
+  varies, and is labelled ASSUMED.
+
 ## Routing (EXPECTED)
 
 The weight bytes of routed experts depend on how tokens are routed. The value
