@@ -180,6 +180,16 @@ loose) is called out.
 - The TPOT bound at the mean batch is not a strict bound on a run whose batch
   varies, and is labelled ASSUMED.
 
+## Tuning advice (HEURISTIC)
+
+- Which rule fires is a judgement, so advice is labelled HEURISTIC even though
+  its predictions are bounds (or ASSUMED where a runtime reserve enters).
+- Predictions come from the edited launch command, parsed and computed like
+  the original: they say what the change does to the bounds, not to measured
+  throughput. A higher bound is headroom to measure, not a promise.
+- KV-admitted counts use a request's length at the end of its decode (prompt +
+  output), the most demanding point of its life.
+
 ## Routing (EXPECTED)
 
 The weight bytes of routed experts depend on how tokens are routed. The value

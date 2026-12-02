@@ -162,6 +162,18 @@ _ZH_EXACT = {
     "requests": "请求数", "generation tokens": "生成 token 数", "CUDA graph passes": "CUDA graph 前向次数",
     "prompt tokens": "prompt token 数", "cached prompt tokens": "缓存命中的 prompt token 数",
     "retracted requests": "被撤回的请求数", "queue time": "排队时间", "scheduler stages": "调度器分阶段耗时",
+    # advice
+    "suggestion": "建议", "change": "改动", "because": "依据", "predicted": "预测", "note": "注意",
+    "requests/s bound": "请求/秒的界",
+    "raise the load: the server has room for more requests": "提高负载：服务端还能容纳更多请求",
+    "let the engine run as many requests as KV memory holds": "让引擎同时运行的请求数达到 KV 显存能容纳的数量",
+    "halve the KV cache: store it in fp8": "KV cache 减半：改用 fp8 存储",
+    "give the KV pool more of the GPU memory": "给 KV 池分配更多显存",
+    "a higher bound is headroom, not a promise: measure it": "界提高只说明有余量，不保证实测提升：需要压测验证",
+    "watch for retracted requests after raising it": "调大后注意观察是否出现请求被撤回",
+    "check accuracy on your evaluation set after the change": "改动后在评测集上复核精度",
+    "the rest holds activations and CUDA graphs: raise it in small steps and watch for out-of-memory errors":
+        "其余显存用于激活值和 CUDA graph：小步调高，并注意是否 OOM",
 }
 
 _N = r"[\d,.]+(?:e[+-]?\d+)?"
@@ -303,6 +315,21 @@ _ZH_PATTERNS: list[tuple[str, str]] = [
     (r"(?P<t_n>.+) went backwards: the server restarted during the run", "{t_n} 出现回退：压测期间服务端重启过"),
     (r"bound for one decode step at the server's mean batch (?P<b>\d+), context (?P<c>[\d,]+)",
      "服务端平均 batch {b}、上下文 {c} 时单步 decode 的界"),
+    # advice
+    (r"benchmark concurrency (?P<a>\d+) → (?P<b>\d+)", "压测并发 {a} → {b}"),
+    (r"(?P<f>--[\w-]+) (?P<a>\S+) → (?P<b>\S+)", "{f} {a} → {b}"),
+    (r"throughput is concurrency-bound at (?P<c>\d+) requests in flight", "吞吐受并发限制：同时在途 {c} 个请求"),
+    (r"KV memory admits (?P<k>\d+) requests of (?P<n>[\d,]+) tokens", "KV 显存可容纳 {k} 个 {n} token 的请求"),
+    (r"no queueing and KV usage below (?P<p>\d+%) on the server", "服务端没有排队，KV 占用低于 {p}"),
+    (r"the engine runs at most (?P<m>\d+) requests while the client keeps (?P<c>\d+) in flight",
+     "引擎最多同时运行 {m} 个请求，而客户端同时在途 {c} 个"),
+    (r"the engine runs at most (?P<m>\d+) requests while the client keeps an unlimited number in flight",
+     "引擎最多同时运行 {m} 个请求，而客户端不限并发"),
+    (r"server: peak running (?P<a>\d+), peak queue (?P<b>\d+)", "服务端：运行中请求峰值 {a}，排队峰值 {b}"),
+    (r"server: peak KV usage (?P<p>\d+%)", "服务端：KV 占用峰值 {p}"),
+    (r"server: (?P<n>\d+) requests retracted", "服务端：{n} 个请求被撤回"),
+    (r"server: peak queue (?P<q>\d+)", "服务端：排队峰值 {q}"),
+    (r"requests of (?P<n>[\d,]+) tokens KV memory admits", "KV 显存可容纳的 {n} token 请求数"),
     # a label followed by a formatted quantity, e.g. inside the --strict note
     (r"(?P<t_label>.+?) (?P<q>(?:≈ )?[≥≤] \S+(?: \S+)? \[[A-Z]+[^\]]*\])", "{t_label} {q}"),
 ]

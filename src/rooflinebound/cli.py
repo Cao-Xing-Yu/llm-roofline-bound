@@ -341,6 +341,15 @@ def _render_ingest(r: IngestReport, lang: str) -> None:
                 print(f"      {t(line, lang)}")
         for f in p.findings:
             print(f"    ! {t(f, lang)}")
+        for a in p.advice:
+            print(f"    => {t('suggestion', lang)} [HEURISTIC]: {t(a.title, lang)}")
+            print(f"       {t('change', lang)}{sep}{t(a.change, lang)}")
+            print(f"       {t('because', lang)}{sep}" + "; ".join(t(e, lang) for e in a.evidence))
+            for pr in a.predictions:
+                print(f"       {t('predicted', lang)}{sep}{t(pr.label, lang)} "
+                      f"{_show(pr.before)} → {_show(pr.after)}")
+            if a.note:
+                print(f"       {t('note', lang)}{sep}{t(a.note, lang)}")
 
     print("\n" + t("Summary  (efficiency per point)", lang))
     server = any(p.server is not None for p in r.points)
@@ -402,8 +411,15 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     dep, extra, launch = _resolve(args, model, hw)
     runs = load_runs(args.results)
     samples = load_samples(args.metrics) if args.metrics else None
+    def rebuild(tokens: list[str]):
+        ns = argparse.Namespace(**vars(args))
+        ns.launch = tokens
+        d, ex, _ = _resolve(ns, model, hw)
+        return d, ex["reserve"]
+
     r = ingest_report(runs, model, hw, dep, chunk=extra["chunk"], reserve=extra["reserve"],
-                      samples=samples)
+                      samples=samples, launch=args.launch or None,
+                      rebuild=rebuild if args.launch else None)
     _launch_notes(r, launch)
     if args.json:
         json.dump(r.to_dict(), sys.stdout, ensure_ascii=False, indent=2)

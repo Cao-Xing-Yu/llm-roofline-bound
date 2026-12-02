@@ -358,6 +358,32 @@ on the server during the run (the server finished more requests than the
 benchmark sent). Run the benchmark against a server nothing else is using.
 Older SGLang releases lack some of these metrics; what is missing is listed.
 
+**5. Read the suggestions.**
+
+With a launch command after `--`, each point may end with suggestions:
+
+```
+    => suggestion [HEURISTIC]: let the engine run as many requests as KV memory holds
+       change: --max-running-requests 32 → 128
+       because: the engine runs at most 32 requests while the client keeps 128 in flight; KV memory admits 439 requests of 1,840 tokens
+       predicted: requests/s bound ≤ 2.62 req/s [BOUND ...] → ≤ 6.55 req/s [BOUND ...]
+```
+
+Each names the evidence, the change, and the bounds before and after: the
+tool edits the launch command, parses it again and recomputes, so the "after"
+goes through the same model as the "before". The rule that fires is a
+judgement (`HEURISTIC`); a suggestion is never given without a prediction.
+Measure the change before keeping it.
+
+| rule | fires when | change | predicted |
+|---|---|---|---|
+| raise the load | throughput is concurrency-bound, the client's concurrency (not KV or the engine) caps the batch, and the server shows no queue and KV below 90% | benchmark concurrency ×2, up to what KV and the engine admit | requests/s bound |
+| raise `--max-running-requests` | the engine's cap is below the client's concurrency and below what KV memory admits, and (with metrics) the server ran at the cap | the cap → what KV admits, at most the client's concurrency | requests/s bound |
+| more KV room | (needs `--metrics`) peak KV usage ≥ 95% or retracted requests | `--kv-cache-dtype` → `fp8_e4m3` when it is auto/bf16; `--mem-fraction-static` + 0.02 (at most 0.95) | requests KV admits at prompt + output; requests/s bound |
+
+"Raise the load" is left out where the same scenario was also benchmarked at a
+higher concurrency.
+
 Not yet supported: servers with MTP or other speculative decoding, and
 attention DP; both are refused. Other load generators can be read once their
 output is written in the same format.

@@ -152,6 +152,9 @@ rooflinebound ingest --model glm-5.3 --hw h20-3e results/ -- sglang serve ...
 With `rooflinebound scrape` sampling SGLang's `/metrics` during the benchmark,
 `ingest --metrics` adds what the server measured: the mean decode batch and TPOT
 against it, queueing, KV usage, prefix-cache hits, retractions and CUDA-graph misses.
+Given the launch command, it also suggests changes (concurrency,
+`--max-running-requests`, KV dtype, `--mem-fraction-static`), each with the evidence
+and the bounds before and after, computed from the edited command.
 
 **Precision.** By default each operator computes in its storage dtype. With
 `--strict`, every operator runs at the fastest tensor rate, so the bounds hold

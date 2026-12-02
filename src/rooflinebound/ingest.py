@@ -86,6 +86,9 @@ class PointReport:
     findings: list[str] = field(default_factory=list)
     server: ServerStats | None = None
     server_lines: list[str] = field(default_factory=list)
+    batch_cap: Quantity | None = None
+    batch_why: str = ""
+    advice: list = field(default_factory=list)
 
     def get(self, key: str) -> Row:
         return next(r for r in self.rows if r.key == key)
@@ -102,6 +105,7 @@ class PointReport:
             "duration_bounds": {it.key: it.to_dict() for it in self.limits},
             "findings": self.findings,
             "server": None if self.server is None else self.server.to_dict(),
+            "advice": [a.to_dict() for a in self.advice],
         }
 
 
@@ -154,8 +158,9 @@ class _Bounds:
         return self._work[k]
 
 
-def _batch_cap(model: ModelArch, hw: HardwareSpec, dep: Deployment, run: Run,
-               shortest: int, reserve: Quantity | None) -> tuple[Quantity, str]:
+def _batch_cap(model: ModelArch, hw: HardwareSpec, dep: Deployment, concurrency: int | None,
+               shortest: int, reserve: Quantity | None, source: str = ""
+               ) -> tuple[Quantity, str]:
     """Most sequences that can decode together in this run, and what sets it."""
     mem = memory_report(model, hw, replace(dep, mtp=False), context=shortest + 1,
                         reserve=reserve)
@@ -166,13 +171,48 @@ def _batch_cap(model: ModelArch, hw: HardwareSpec, dep: Deployment, run: Run,
     caps = [(kv, "KV memory at the shortest prompt")]
     if dep.max_running is not None:
         caps.append((Quantity.exact(dep.max_running, "req"), "the engine's max running requests"))
-    if run.max_concurrency is not None:
-        caps.append((Quantity.exact(run.max_concurrency, "req"), "the client's concurrency"))
+    if concurrency is not None:
+        caps.append((Quantity.exact(concurrency, "req"), "the client's concurrency"))
     q, why = min(caps, key=lambda c: c[0].value)
     if q.value < 1:
-        raise SpecError(f"{run.source}: one request of {shortest:,} tokens does not fit in KV "
+        raise SpecError(f"{source}: one request of {shortest:,} tokens does not fit in KV "
                         "memory under this layout")
     return q, why
+
+
+def run_limits(run: Run, model: ModelArch, hw: HardwareSpec, dep: Deployment, bounds: _Bounds,
+               reserve: Quantity | None, concurrency: int | None
+               ) -> tuple[list[Item], Quantity, str]:
+    """Lower bounds on the run's duration under ``dep`` at ``concurrency`` (untagged)."""
+    lengths = run.lengths()
+    batch, why = _batch_cap(model, hw, dep, concurrency, min(p for p, _ in lengths), reserve,
+                            run.source)
+    groups: dict[tuple[int, int], int] = {}
+    for k in lengths:
+        groups[k] = groups.get(k, 0) + 1
+    works = [(bounds.work(p, o, batch), n) for (p, o), n in groups.items()]
+    limits = [
+        Item("compute", "compute", qsum((w.compute * n for w, n in works), "s")
+             .as_bound("lower")),
+        Item("hbm", "HBM", qsum((w.hbm * n for w, n in works), "s")),
+        Item("interconnect", "interconnect", qsum((w.link * n for w, n in works), "s")
+             .as_bound("lower")),
+    ]
+    if concurrency is not None:
+        lat = qsum((bounds.latency(p, o) * n for (p, o), n in groups.items()), "s")
+        limits.append(Item("concurrency", "concurrency",
+                           lat / Quantity.exact(concurrency, "")))
+    return limits, batch, why
+
+
+def qps_bound(run: Run, model: ModelArch, hw: HardwareSpec, dep: Deployment, bounds: _Bounds,
+              reserve: Quantity | None, concurrency: int | None) -> Quantity:
+    """Upper bound on the run's requests/s had it been served under ``dep``."""
+    limits, _, _ = run_limits(run, model, hw, dep, bounds, reserve, concurrency)
+    q = Quantity.exact(run.completed, "req") / qmax(*(it.q for it in limits)).as_bound("lower")
+    if not run.per_request:
+        q = q.relying_on(Quantity.assumed(1, "", f"bench:{run.source}#mean lengths"))
+    return q
 
 
 def _s(q: Quantity) -> str:
@@ -183,7 +223,6 @@ def _s(q: Quantity) -> str:
 def analyze(run: Run, model: ModelArch, hw: HardwareSpec, dep: Deployment, bounds: _Bounds,
             reserve: Quantity | None = None, samples: list[Sample] | None = None
             ) -> PointReport:
-    lengths = run.lengths()
     prompt, output = run.median_lengths()
     mean_only = None if run.per_request else Quantity.assumed(
         1, "", f"bench:{run.source}#mean lengths",)
@@ -191,23 +230,7 @@ def analyze(run: Run, model: ModelArch, hw: HardwareSpec, dep: Deployment, bound
     def tag(q: Quantity) -> Quantity:
         return q if mean_only is None else q.relying_on(mean_only)
 
-    batch, why = _batch_cap(model, hw, dep, run, min(p for p, _ in lengths), reserve)
-    groups: dict[tuple[int, int], int] = {}
-    for k in lengths:
-        groups[k] = groups.get(k, 0) + 1
-
-    works = [(bounds.work(p, o, batch), n) for (p, o), n in groups.items()]
-    limits = [
-        Item("compute", "compute", qsum((w.compute * n for w, n in works), "s")
-             .as_bound("lower")),
-        Item("hbm", "HBM", qsum((w.hbm * n for w, n in works), "s")),
-        Item("interconnect", "interconnect", qsum((w.link * n for w, n in works), "s")
-             .as_bound("lower")),
-    ]
-    if run.max_concurrency is not None:
-        lat = qsum((bounds.latency(p, o) * n for (p, o), n in groups.items()), "s")
-        limits.append(Item("concurrency", "concurrency",
-                           lat / Quantity.exact(run.max_concurrency, "")))
+    limits, batch, why = run_limits(run, model, hw, dep, bounds, reserve, run.max_concurrency)
     limits = [replace(it, q=tag(it.q)) for it in limits]
     duration = qmax(*(it.q for it in limits)).as_bound("lower")
     limiter = max(limits, key=lambda it: it.q.value).label
@@ -231,7 +254,7 @@ def analyze(run: Run, model: ModelArch, hw: HardwareSpec, dep: Deployment, bound
                         tag(bounds.decode(prompt).to("ms", 1e3)),
                         f"bound for one decode step at batch 1, context {prompt:,}"))
 
-    pr = PointReport(run, prompt, output, rows, limits, limiter)
+    pr = PointReport(run, prompt, output, rows, limits, limiter, batch_cap=batch, batch_why=why)
     f = pr.findings
     if run.failed:
         f.append(f"{run.failed} requests failed; the bounds cover the {run.completed} that "
@@ -351,7 +374,8 @@ def _order(p: PointReport):
 
 def ingest_report(runs: list[Run], model: ModelArch, hw: HardwareSpec, dep: Deployment, *,
                   chunk: int | None = None, reserve: Quantity | None = None,
-                  samples: list[Sample] | None = None) -> IngestReport:
+                  samples: list[Sample] | None = None, launch: list[str] | None = None,
+                  rebuild=None) -> IngestReport:
     if dep.mtp:
         raise SpecError("benchmarks of a server with MTP are not modelled yet: the bounds "
                         "assume one token per decode step")
@@ -362,6 +386,14 @@ def ingest_report(runs: list[Run], model: ModelArch, hw: HardwareSpec, dep: Depl
     bounds = _Bounds(builder, hw, chunk)
     points = sorted((analyze(r, model, hw, dep, bounds, reserve, samples) for r in runs),
                     key=_order)
+    from .advise import advise
+    for p in points:
+        p.advice = advise(p, model, hw, dep, reserve, chunk, launch, rebuild)
+        # Raising the load is moot where the same scenario was measured at a higher one.
+        if any(q.run.max_concurrency and p.run.max_concurrency
+               and q.run.max_concurrency > p.run.max_concurrency
+               and _order(q)[:2] == _order(p)[:2] for q in points):
+            p.advice = [a for a in p.advice if a.rule != "raise_load"]
     par = dep.parallel
     rep = IngestReport(model.name, hw.name, {
         "tp": par.tp, "ep": par.ep, "kv_layout": dep.layout.name,
