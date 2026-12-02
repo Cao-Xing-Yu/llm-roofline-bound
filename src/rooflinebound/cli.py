@@ -8,11 +8,13 @@ import sys
 import unicodedata
 
 from . import __version__
+from .bench import load_runs
 from .bounds import BoundsReport, PassBound, bounds_report
 from .calibrate import Point, deployment_key, efficiency, save
 from .capacity import Targets
 from .engines import LaunchConfig, parse_sglang
 from .i18n import LANGS, t
+from .ingest import IngestReport, ingest_report
 from .memory import Deployment, MemoryReport, memory_report
 from .parallel import Parallel
 from .quantity import Quantity, Trust
@@ -175,7 +177,8 @@ def _resolve(args: argparse.Namespace, model, hw) -> tuple[Deployment, dict, Lau
     return dep, {"reserve": reserve, "chunk": v["chunk"], "draft": draft}, launch
 
 
-def _launch_notes(r: MemoryReport | BoundsReport, launch: LaunchConfig | None) -> None:
+def _launch_notes(r: MemoryReport | BoundsReport | IngestReport,
+                  launch: LaunchConfig | None) -> None:
     if launch is None:
         return
     r.inputs = {"engine": launch.engine, **r.inputs}
@@ -298,6 +301,106 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _measured(v: float | None, unit: str) -> str:
+    if v is None:
+        return "-"
+    return f"{v:,.0f} {unit}" if v >= 1000 else f"{v:.4g} {unit}"
+
+
+def _eff(e: float | None) -> str:
+    return "-" if e is None else f"{e:.2f}"
+
+
+def _render_ingest(r: IngestReport, lang: str) -> None:
+    i = r.inputs
+    print(f"{r.model} {t('on', lang)} {r.hardware}")
+    sep = "：" if lang == "zh" else ": "
+    print(t("Inputs", lang) + sep + ", ".join(f"{k}={v}" for k, v in i.items() if v is not None))
+    print("\n" + t("Benchmark points  (measured against bounds; efficiency = the fraction of "
+                   "the bound the run reached)", lang))
+    for n, p in enumerate(r.points, 1):
+        run = p.run
+        load = [f"concurrency {run.max_concurrency}" if run.max_concurrency
+                else "concurrency unlimited"]
+        if run.request_rate is not None:
+            load.append(f"{run.request_rate:g} requests/s offered")
+        load += [f"{run.completed:,} completed", f"median {p.prompt:,} in and {p.output:,} out"]
+        print(f"\n[{n}] {run.source}")
+        print("    " + t("; ".join(load), lang))
+        for row in p.rows:
+            meas = f"{t('measured', lang)} {_measured(row.measured, str(row.bound.unit))}"
+            eff = f"{t('efficiency', lang)} {_eff(row.efficiency)}"
+            print(f"    {_pad(t(row.label, lang), 18)} {_pad(meas, 26)} "
+                  f"{_pad(_show(row.bound), 30)} {eff}")
+            if row.note:
+                print(f"      -- {t(row.note, lang)}")
+        for f in p.findings:
+            print(f"    ! {t(f, lang)}")
+
+    print("\n" + t("Summary  (efficiency per point)", lang))
+    head = ["#", "concurrency", "prompt/output", "requests/s", "TTFT", "TPOT", "limited by"]
+    rows = []
+    for n, p in enumerate(r.points, 1):
+        effs = {row.key: _eff(row.efficiency) for row in p.rows}
+        rows.append([str(n), str(p.run.max_concurrency or "-"), f"{p.prompt}/{p.output}",
+                     effs["qps"], effs["ttft"], effs.get("tpot", "-"), t(p.limiter, lang)])
+    head = [t(h, lang) for h in head]
+    widths = [max(_width(x) for x in col) for col in zip(head, *rows, strict=True)]
+    for line in [head, *rows]:
+        print("  " + "  ".join(_pad(x, w) for x, w in zip(line, widths, strict=True)))
+    if r.notes:
+        print(f"\n{t('Notes', lang)}")
+        for note in r.notes:
+            print(f"  - {t(note, lang)}")
+
+
+def _save_ingest_calibrations(r: IngestReport, model, hw, dep, chunk: int | None) -> None:
+    """Concurrency-1 points with per-request data become calibrations."""
+    key = deployment_key(model.name, hw.name, dep.layout.name, dep.parallel.tp,
+                         dep.parallel.ep)
+    saved = 0
+    for p in r.points:
+        if p.run.max_concurrency != 1 or not p.run.per_request:
+            continue
+        for kind, row_key in (("prefill", "ttft"), ("decode", "tpot")):
+            try:
+                row = p.get(row_key)
+            except StopIteration:
+                continue
+            if row.efficiency is None:
+                continue
+            point = (Point("decode", row.efficiency, row.measured, row.bound.value, batch=1,
+                           context=p.prompt) if kind == "decode" else
+                     Point("prefill", row.efficiency, row.measured, row.bound.value,
+                           prompt=p.prompt, chunk=chunk))
+            path = save(key, point)
+            saved += 1
+            print(f"saved {kind} efficiency {row.efficiency:.3f} at {point.conditions} "
+                  f"({p.run.source})", file=sys.stderr)
+    if saved:
+        print(f"calibrations: {path} (local only; use bounds --estimate)", file=sys.stderr)
+    else:
+        print("no calibration saved: needs a concurrency-1 point saved with --save-detailed "
+              "whose measurements do not beat their bounds", file=sys.stderr)
+
+
+def _cmd_ingest(args: argparse.Namespace) -> int:
+    model = load_model(args.model)
+    hw = load_hardware(args.hw)
+    dep, extra, launch = _resolve(args, model, hw)
+    runs = load_runs(args.results)
+    r = ingest_report(runs, model, hw, dep, chunk=extra["chunk"], reserve=extra["reserve"])
+    _launch_notes(r, launch)
+    if args.json:
+        json.dump(r.to_dict(), sys.stdout, ensure_ascii=False, indent=2)
+        print()
+    else:
+        _render_ingest(r, args.lang)
+    if args.save_calibration:
+        _save_ingest_calibrations(r, model, hw, dep, extra["chunk"])
+    return 0
+
+
 def _deployment_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", default=None, help="bundled name or path to a config.json")
     p.add_argument("--hw", default=None, help="bundled name or path to a .toml spec")
@@ -381,6 +484,18 @@ def build_parser() -> argparse.ArgumentParser:
     cal.add_argument("--chunk", type=int, help="prefill chunk size of the server")
     cal.add_argument("--save", action="store_true", help="store the result locally")
     cal.set_defaults(func=_cmd_calibrate)
+
+    ing = sub.add_parser("ingest", help="set benchmark results against their bounds: "
+                         "efficiency per point and what limits it")
+    _deployment_args(ing)
+    ing.add_argument("results", nargs="+", metavar="RESULT",
+                     help="vllm bench serve --save-result files (.json or .jsonl), or "
+                          "directories to search for them")
+    ing.add_argument("--chunk", type=int, help="prefill chunk size of the server")
+    ing.add_argument("--save-calibration", action="store_true",
+                     help="store the efficiencies of concurrency-1 points locally, for "
+                          "bounds --estimate")
+    ing.set_defaults(func=_cmd_ingest)
     return p
 
 
@@ -397,13 +512,13 @@ def main(argv: list[str] | None = None) -> int:
         argv, launch = argv[:i], argv[i + 1:]
     args = parser.parse_args(argv)
     args.launch = launch
-    if launch and args.cmd not in ("memory", "bounds", "calibrate"):
+    if launch and args.cmd not in ("memory", "bounds", "calibrate", "ingest"):
         parser.error(f"{args.cmd} does not take a launch command")
     if args.cmd == "hw" and not args.list and not args.name:
         parser.error("hw: give a spec name or --list")
     if args.cmd == "memory" and not args.list_models and not (args.model and args.hw):
         parser.error("memory: give --model and --hw")
-    if args.cmd in ("bounds", "calibrate") and not (args.model and args.hw):
+    if args.cmd in ("bounds", "calibrate", "ingest") and not (args.model and args.hw):
         parser.error(f"{args.cmd}: give --model and --hw")
     try:
         return args.func(args)

@@ -15,10 +15,11 @@ example `--model qwen3-32b --hw h100-sxm`.
 5. [Capacity planning: QPS, GPUs, cost](#5-capacity-planning-qps-gpus-cost)
 6. [Roofline chart and operator detail](#6-roofline-chart-and-operator-detail)
 7. [Calibration: from bounds to estimates](#7-calibration-from-bounds-to-estimates)
-8. [Reading the output](#8-reading-the-output)
-9. [Without a launch command](#9-without-a-launch-command)
-10. [Other options](#10-other-options)
-11. [Common errors](#11-common-errors)
+8. [Benchmark results against the bounds](#8-benchmark-results-against-the-bounds)
+9. [Reading the output](#9-reading-the-output)
+10. [Without a launch command](#10-without-a-launch-command)
+11. [Other options](#11-other-options)
+12. [Common errors](#12-common-errors)
 
 ## 1. Install
 
@@ -65,7 +66,7 @@ is dropped silently:
 | unrecognised | flags from newer versions | listed, so you can check they do not change memory or speed |
 
 Configurations that cannot be modelled correctly are rejected:
-- DP attention in `bounds` and `calibrate` (`memory` models it; see section 3);
+- DP attention in `bounds`, `calibrate` and `ingest` (`memory` models it; see section 3);
 - tree speculation (`--speculative-eagle-topk > 1`);
 - quantization other than the checkpoint's own.
 
@@ -258,7 +259,80 @@ Caveats:
 - **A measurement faster than its bound is rejected and not saved.** It means
   the hardware spec, the launch command or the measurement is off.
 
-## 8. Reading the output
+## 8. Benchmark results against the bounds
+
+`ingest` reads the results of `vllm bench serve` and sets every point against
+its bounds: how much of the bound the run reached, and which resource the bound
+says limits it at that load.
+
+**1. Benchmark with per-request detail.**
+
+```bash
+vllm bench serve --backend vllm --base-url http://<server>:8000 --model <name> \
+  --dataset-name random --random-input-len 8192 --random-output-len 1024 \
+  --max-concurrency 16 --num-prompts 64 --ignore-eos \
+  --save-result --save-detailed --result-dir results/
+```
+
+`--save-detailed` keeps every request's prompt and output length, TTFT and
+inter-token latencies, and the bounds are then computed request by request.
+Without it, every request is assumed to have the run's mean lengths, and the
+results that rest on that are labelled ASSUMED.
+
+**2. Ingest the files, or the directory that holds them, with the same launch command.**
+
+```bash
+rooflinebound ingest --model glm-5.3 --hw h20-3e results/ -- $L
+```
+
+For each point:
+
+```
+[3] results/c32.json
+    concurrency 32; 32 completed; median 7,614 in and 915 out
+    requests/s         measured 0.3625 req/s      ≤ 2.4 req/s [BOUND 1.71..2.4]  efficiency 0.15
+      -- duration ≥ max(compute 13.3 / HBM 12.4 / interconnect 1.01 / concurrency 1.65 s); compute-bound; ...
+    output tokens/s    measured 331.3 token/s     ≤ 2,200 token/s [BOUND 1,560..2,200] efficiency 0.15
+    TTFT, median       measured 32,628 ms         ≥ 369 ms [BOUND]               efficiency 0.01
+    TPOT, median       measured 57.4 ms           ≥ 1.41 ms [BOUND]              efficiency 0.02
+```
+
+and a summary table of the efficiencies with the limiting resource per point.
+
+How to read it:
+- **requests/s and output tokens/s** are bounded for the run as a whole. The
+  run lasted at least as long as its requests' minimum compute, HBM traffic and
+  interconnect traffic take at peak rates, and, with at most `C` requests in
+  flight, at least `Σ latency bound / C`. The largest of these names the
+  limit: `concurrency` means more concurrency could raise throughput; `compute`,
+  `HBM` or `interconnect` means the hardware would be the limit even for a
+  perfect engine.
+- **TTFT and TPOT** are set against the bounds for one request on an idle
+  replica, at the median prompt. Under load, queueing and batching make them
+  far slower than that by design; at concurrency 1 the efficiency is how close
+  the engine comes to the roofline.
+- **Measured values carry no level.** They are shown as measured, and in
+  `--json` they name the result field they came from.
+- **Findings** (`!` lines) flag failed requests, missing per-request data, an
+  offered request rate, and any measurement faster than its bound. A request
+  faster than its own bound means prefix-cache hits, speculative decoding, or a
+  spec, layout or launch command that does not describe the server.
+
+**3. Optionally, keep the concurrency-1 efficiencies as calibrations.**
+
+```bash
+rooflinebound ingest --model glm-5.3 --hw h20-3e results/ --save-calibration -- $L
+```
+
+Points at concurrency 1 saved with `--save-detailed` store a prefill (TTFT)
+and a decode (TPOT, batch 1) efficiency, exactly as `calibrate --save` would;
+`bounds --estimate` then uses them.
+
+Not yet supported: servers with MTP or other speculative decoding, and
+attention DP; both are refused. Other load generators can be read once their
+output is written in the same format.
+
+## 9. Reading the output
 
 Every number carries a label that says how far to trust it:
 
@@ -276,7 +350,7 @@ Two more points:
 - **Read the Notes at the end.** They say which flags were not modelled, which
   spec values are third-party, and what `--strict` would change.
 
-## 9. Without a launch command
+## 10. Without a launch command
 
 You can give the deployment directly:
 
@@ -298,7 +372,7 @@ GLM-5.3 under SGLang's fp8 layout, that undercounts KV per token by about 12%.
 The results are still valid bounds, only looser, so paste the launch command
 when you can.
 
-## 10. Other options
+## 11. Other options
 
 | option | effect |
 |---|---|
@@ -314,7 +388,7 @@ To write a hardware spec, start from `src/rooflinebound/spec/data/h20-3e.toml`.
 Every field needs a unit and a trust level (`OFFICIAL`, `THIRD_PARTY` or
 `USER`), and every value that is not `USER` needs an https source.
 
-## 11. Common errors
+## 12. Common errors
 
 | error | cause | fix |
 |---|---|---|

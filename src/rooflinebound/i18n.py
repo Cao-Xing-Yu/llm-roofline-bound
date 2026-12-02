@@ -130,6 +130,21 @@ _ZH_EXACT = {
     "figures are per replica": "结果均为每副本数值",
     "no --mem-fraction-static: SGLang picks one at startup, so the runtime reserve is unknown":
         "未指定 --mem-fraction-static：SGLang 会在启动时自动选择，因此运行时预留未知",
+    # ingest
+    "Benchmark points  (measured against bounds; efficiency = the fraction of the bound the run reached)":
+        "压测点  （实测与界对照；效率 = 实测达到界的比例）",
+    "Summary  (efficiency per point)": "汇总  （每个压测点的效率）",
+    "measured": "实测", "efficiency": "效率",
+    "requests/s": "请求/秒", "output tokens/s": "输出 tokens/s",
+    "TTFT, median": "TTFT 中位数", "TPOT, median": "TPOT 中位数", "TTFT": "TTFT", "TPOT": "TPOT",
+    "#": "#", "prompt/output": "输入/输出", "limited by": "受限于",
+    "compute": "算力", "HBM": "HBM", "interconnect": "互联", "concurrency": "并发",
+    "concurrency-bound": "受并发限制",
+    "concurrency unlimited": "并发不限",
+    "KV memory at the shortest prompt": "最短 prompt 下的 KV 显存",
+    "the client's concurrency": "客户端并发数",
+    "prompt and output lengths are the client's token counts": "输入和输出长度是客户端统计的 token 数",
+    "measured times include the client, network and HTTP overhead": "实测时间包含客户端、网络和 HTTP 开销",
 }
 
 _N = r"[\d,.]+(?:e[+-]?\d+)?"
@@ -224,6 +239,32 @@ _ZH_PATTERNS: list[tuple[str, str]] = [
     (r"held once per DP-attention group \((?P<n>\d+) copies\)",
      "每个 DP-attention 组各存一份（共 {n} 份）"),
     (r"(?P<f>--[\w-]+): (?P<t_why>.+)", "{f}：{t_why}"),
+    # ingest
+    (r"duration ≥ max\(compute (?P<c>\S+) / HBM (?P<m>\S+) / interconnect (?P<x>\S+) / concurrency (?P<l>\S+) s\)",
+     "运行时长 ≥ max(算力 {c} / HBM {m} / 互联 {x} / 并发 {l} s)"),
+    (r"duration ≥ max\(compute (?P<c>\S+) / HBM (?P<m>\S+) / interconnect (?P<x>\S+) s\)",
+     "运行时长 ≥ max(算力 {c} / HBM {m} / 互联 {x} s)"),
+    (r"concurrency (?P<c>\d+)", "并发 {c}"),
+    (rf"(?P<r>{_N}) requests/s offered", "发压速率 {r} 请求/秒"),
+    (r"(?P<n>[\d,]+) completed", "完成 {n} 个请求"),
+    (r"median (?P<p>[\d,]+) in and (?P<o>[\d,]+) out", "中位输入 {p}、输出 {o} token"),
+    (r"bound for one (?P<n>[\d,]+)-token prompt on an idle replica",
+     "空闲副本上单个 {n} token prompt 的下界"),
+    (r"bound for one decode step at batch 1, context (?P<c>[\d,]+)",
+     "batch 1、上下文 {c} 时单步 decode 的下界"),
+    (r"(?P<n>\d+) requests failed", "{n} 个请求失败"),
+    (r"the bounds cover the (?P<n>\d+) that completed", "界只覆盖完成的 {n} 个请求"),
+    (r"no per-request data \(save with --save-detailed\): every request is assumed to have the mean lengths, (?P<p>[\d,]+) in and (?P<o>[\d,]+) out",
+     "没有逐请求数据（压测时加 --save-detailed）：假设每个请求都是平均长度，输入 {p}、输出 {o}"),
+    (rf"offered load (?P<r>{_N}) requests/s: below the bound, the client rather than the server limits throughput",
+     "发压速率 {r} 请求/秒：低于界时，吞吐受客户端而不是服务端限制"),
+    (r"(?P<t_label>.+?): not in the result \((?P<f>\w+)\)", "{t_label}：结果中没有（{f}）"),
+    (r"(?P<t_label>.+?): measured beats its bound (?P<q>(?:≈ )?[≥≤] \S+(?: \S+)? \[[A-Z]+[^\]]*\]): prefix-cache hits, speculative decoding, or a spec, layout or launch command that does not describe the server",
+     "{t_label}：实测优于界 {q}：可能是 prefix 缓存命中、投机解码，或者规格、布局、启动命令与服务端不符"),
+    (r"(?P<n>\d+) of (?P<m>\d+) requests had a TTFT below their own bound: prefix-cache hits, or a spec, layout or launch command that does not describe the server",
+     "{m} 个请求中有 {n} 个的 TTFT 低于自身的界：可能是 prefix 缓存命中，或者规格、布局、启动命令与服务端不符"),
+    (r"(?P<n>\d+) of (?P<m>\d+) requests had a TPOT below their own bound: speculative decoding, or a spec, layout or launch command that does not describe the server",
+     "{m} 个请求中有 {n} 个的 TPOT 低于自身的界：可能是投机解码，或者规格、布局、启动命令与服务端不符"),
     # a label followed by a formatted quantity, e.g. inside the --strict note
     (r"(?P<t_label>.+?) (?P<q>(?:≈ )?[≥≤] \S+(?: \S+)? \[[A-Z]+[^\]]*\])", "{t_label} {q}"),
 ]

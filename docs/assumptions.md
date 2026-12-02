@@ -149,6 +149,23 @@ loose) is called out.
   is used, and the report says when conditions differ.
 - Calibrations are stored only on the user's machine.
 
+## Benchmark results (`ingest`)
+
+- The duration of a run is bounded below by the per-request work of its
+  completed requests (as for sustained capacity) and, with a concurrency limit
+  `C`, by the sum of their single-request latency bounds over `C`. Failed
+  requests are left out, which only weakens the bound.
+- Decode weight reads are shared by at most the KV-limited concurrency at the
+  shortest prompt, the engine's running-request cap and the client's
+  concurrency, whichever is smallest.
+- Lengths are the client's token counts. A server that adds a chat template or
+  special tokens does slightly more work than counted, so the bounds stay valid.
+- Measured times include the client, the network and HTTP. That lowers the
+  efficiency a little but never makes it exceed 1.
+- Prefix-cache hits and speculative decoding let a server beat the bounds. Any
+  measurement faster than its bound is reported, not used. Runs with MTP and
+  attention DP are refused.
+
 ## Routing (EXPECTED)
 
 The weight bytes of routed experts depend on how tokens are routed. The value

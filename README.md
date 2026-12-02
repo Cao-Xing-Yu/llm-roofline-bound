@@ -140,6 +140,15 @@ labelled `≈ … [ESTIMATE]` and name the conditions under which their efficien
 was measured. A measurement faster than its bound is rejected, because it means
 the spec or the inputs do not describe the deployment.
 
+**Benchmark results.** `ingest` reads `vllm bench serve --save-result` files and
+sets every point against its bounds: how much of the throughput, TTFT and TPOT
+bounds the run reached, and which resource (compute, HBM, interconnect, or the
+client's concurrency) limits it at that load.
+
+```bash
+rooflinebound ingest --model glm-5.3 --hw h20-3e results/ -- sglang serve ...
+```
+
 **Precision.** By default each operator computes in its storage dtype. With
 `--strict`, every operator runs at the fastest tensor rate, so the bounds hold
 however an engine picks precision. A default report notes any figure `--strict`

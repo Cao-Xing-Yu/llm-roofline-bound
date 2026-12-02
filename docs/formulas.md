@@ -314,7 +314,28 @@ estimate   = bound / efficiency      (times);   bound × efficiency   (rates)
 The stored point nearest in `log(batch) + log(context)` (decode) or
 `log(prompt)` (prefill) is used.
 
-## 12. Display
+## 12. Benchmark points (`ingest`)
+
+For a run of `N` completed requests (prompt `P_i`, output `O_i`) lasting `T`,
+with at most `C` requests in flight:
+
+```
+T ≥ Σ_i compute_i,  Σ_i HBM_i,  Σ_i link_i         (section 9, B = min(KV at min P_i + 1, engine cap, C))
+L_i = TTFT(P_i) + (O_i − 1) × TPOT(1, P_i)          single-request latency bound
+T ≥ Σ_i L_i / C                                     since Σ_i latency_i ≤ C × T
+
+T_min = max of the above                            BOUND (lower)
+requests/s ≤ N / T_min,  output tokens/s ≤ Σ O_i / T_min      BOUND (upper)
+efficiency = measured / bound (rates),  bound / measured (times)
+```
+
+A decode step that serves more sequences, or a longer context, is never faster
+than `TPOT(1, P_i)`, so `L_i` bounds every request's latency under any batching.
+Without per-request lengths every request is given the mean lengths, and the
+results are ASSUMED. TTFT and TPOT are compared with `TTFT(P)` and `TPOT(1, P)`
+at the median prompt `P`.
+
+## 13. Display
 
 Bounds round in their safe direction: an upper bound up, a lower bound down, and
 a guaranteed range outward. EXACT values print in full. BOUND, ASSUMED and

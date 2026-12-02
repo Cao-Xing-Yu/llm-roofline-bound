@@ -13,10 +13,11 @@
 5. [容量规划：QPS、卡数、成本](#5-容量规划qps卡数成本)
 6. [Roofline 图和算子明细](#6-roofline-图和算子明细)
 7. [校准：把下界变成估算](#7-校准把下界变成估算)
-8. [怎么读结果](#8-怎么读结果)
-9. [不粘贴启动命令时](#9-不粘贴启动命令时)
-10. [其他选项](#10-其他选项)
-11. [常见报错](#11-常见报错)
+8. [压测结果与界对照](#8-压测结果与界对照)
+9. [怎么读结果](#9-怎么读结果)
+10. [不粘贴启动命令时](#10-不粘贴启动命令时)
+11. [其他选项](#11-其他选项)
+12. [常见报错](#12-常见报错)
 
 ## 1. 安装
 
@@ -59,7 +60,7 @@ L='sglang serve --model-path /models --tp 8 --context-length 393216
 | 不影响结果 | `--host`、`--port`、各种 parser 参数 | 列出后忽略 |
 | 无法识别 | 新版本才有的参数 | 列出来，请你确认它是否影响显存或速度 |
 
-无法正确建模的配置会直接报错，比如树形投机解码（`--speculative-eagle-topk > 1`）、checkpoint 以外的量化方式。DP attention 只有 `memory` 支持（见第 3 节），`bounds` 和 `calibrate` 遇到时会报错。
+无法正确建模的配置会直接报错，比如树形投机解码（`--speculative-eagle-topk > 1`）、checkpoint 以外的量化方式。DP attention 只有 `memory` 支持（见第 3 节），`bounds`、`calibrate` 和 `ingest` 遇到时会报错。
 
 ## 3. 显存：放不放得下，能放多少并发
 
@@ -213,7 +214,46 @@ rooflinebound bounds ... --estimate -- $L
 - **效率会随 batch 明显变化。** batch 很小时，每步的固定开销（kernel launch、同步）占大头，下界没有包含这部分，所以 batch 1 测出的效率偏低，拿去估大 batch 会偏悲观。最好在关心的 batch 附近也测一次。工具会自动选 batch 和上下文最接近的那个校准点。
 - **实测值比下界还小时会直接报错，而且不会保存。** 这说明硬件规格、启动参数或测量方法有问题，值得查一下原因。
 
-## 8. 怎么读结果
+## 8. 压测结果与界对照
+
+`ingest` 读取 `vllm bench serve` 的结果，把每个压测点和它的界对照：实测达到了界的多少，以及在这个负载下，界认为是哪种资源在限制吞吐。
+
+**第一步：压测时保存逐请求数据。**
+
+```bash
+vllm bench serve --backend vllm --base-url http://<server>:8000 --model <name> \
+  --dataset-name random --random-input-len 8192 --random-output-len 1024 \
+  --max-concurrency 16 --num-prompts 64 --ignore-eos \
+  --save-result --save-detailed --result-dir results/
+```
+
+`--save-detailed` 会保存每个请求的输入输出长度、TTFT 和 token 间隔，界就逐请求计算。没有这些数据时，假设每个请求都是平均长度，依赖这个假设的结果标为 ASSUMED。
+
+**第二步：用同一条启动命令读入结果文件或所在目录。**
+
+```bash
+rooflinebound ingest --model glm-5.3 --hw h20-3e results/ -- $L
+```
+
+每个压测点输出：实测的请求/秒、输出 tokens/s、TTFT 中位数、TPOT 中位数，各自对应的界和效率；最后是一张汇总表，列出每个点的效率和受限资源。加 `--lang zh` 输出中文。
+
+怎么读：
+- **请求/秒和输出 tokens/s** 是对整次压测求的界。一次压测的时长，至少是所有请求的最少算力、HBM 流量、互联流量按峰值速率所需的时间；客户端最多同时发 `C` 个请求时，还至少是 `Σ 单请求延迟下界 / C`。取其中最大的一项，就是受限资源：`并发` 表示提高并发还可能提升吞吐；`算力`、`HBM`、`互联` 表示即使引擎完美，硬件也会卡在这里。
+- **TTFT 和 TPOT** 和空闲副本上单个请求（取 prompt 中位数）的界对照。有负载时，排队和组 batch 本来就会让它们比界慢很多；并发 1 时的效率，才反映引擎离 roofline 有多远。
+- **实测值不带级别**，按实测原样显示；`--json` 里会写明取自结果文件的哪个字段。
+- **提示**（以 `!` 开头的行）会标出：失败的请求、缺少逐请求数据、指定了发压速率，以及任何比界还快的实测值。单个请求比自己的界还快，说明有 prefix 缓存命中、投机解码，或者规格、布局、启动命令与服务端不符。
+
+**第三步（可选）：把并发 1 的效率保存为校准数据。**
+
+```bash
+rooflinebound ingest --model glm-5.3 --hw h20-3e results/ --save-calibration -- $L
+```
+
+带 `--save-detailed` 的并发 1 压测点，会各保存一个 prefill（TTFT）和 decode（TPOT，batch 1）效率，效果与 `calibrate --save` 相同，之后 `bounds --estimate` 会用到。
+
+暂不支持：带 MTP 或其他投机解码的服务、attention DP，遇到时会直接报错。其他压测工具的结果，只要写成同样的格式也能读入。
+
+## 9. 怎么读结果
 
 每个数字后面都有一个标签，表示它的可信程度：
 
@@ -229,7 +269,7 @@ rooflinebound bounds ... --estimate -- $L
 - 界在显示时只会往更松的方向取整：上界向上取整，下界向下取整。显示出来的数字不会比算出来的结论更强。
 - **一定要看报告末尾的 Notes（说明）。** 哪些参数没有建模、哪些硬件规格来自第三方、`--strict` 下结果会怎么变，都写在这里。
 
-## 9. 不粘贴启动命令时
+## 10. 不粘贴启动命令时
 
 也可以直接用参数指定部署方式：
 
@@ -248,7 +288,7 @@ rooflinebound bounds --model glm-5.3 --hw h20-3e \
 
 这种方式用的是"统一精度"布局：每个元素都按同一种宽度存储，不含 scale。以 GLM-5.3 的 SGLang fp8 布局为例，这样每个 token 会少算约 12% 的 KV。结果仍然成立，只是界更松。所以能粘贴启动命令时，尽量粘贴。
 
-## 10. 其他选项
+## 11. 其他选项
 
 | 选项 | 作用 |
 |---|---|
@@ -262,7 +302,7 @@ rooflinebound bounds --model glm-5.3 --hw h20-3e \
 
 自定义硬件规格可以参考内置的 `src/rooflinebound/spec/data/h20-3e.toml`：每个字段都要写明单位、可信度（`OFFICIAL`、`THIRD_PARTY` 或 `USER`），非 `USER` 的值还必须附上 https 来源。
 
-## 11. 常见报错
+## 12. 常见报错
 
 | 报错 | 原因 | 处理 |
 |---|---|---|
